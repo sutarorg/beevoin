@@ -1,0 +1,188 @@
+/* Hero scene — positions are expressed against the scene container so the composition
+   re-flows (not just scales) between the compact mobile layout and the wide desktop layout. */
+
+.hs-wrap {
+  container-type: inline-size;
+}
+
+.hs-scene {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 10 / 14;
+  isolation: isolate;
+}
+
+.hs-glow {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 118%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  background:
+    radial-gradient(closest-side, rgb(199 184 255 / 0.75), rgb(221 210 255 / 0.35) 55%, transparent 100%);
+  z-index: -2;
+  pointer-events: none;
+}
+
+.hs-orbit {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: 88%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.hs-platform {
+  position: absolute;
+  left: 14%;
+  width: 72%;
+  top: 61%;
+  z-index: 0;
+}
+
+.hs-shadow {
+  position: absolute;
+  left: 31%;
+  width: 38%;
+  top: 64.5%;
+  height: 5.2%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgb(48 30 140 / 0.45), rgb(48 30 140 / 0));
+  z-index: 1;
+  transform-origin: center;
+}
+
+.hs-mascot {
+  position: absolute;
+  left: 22%;
+  width: 56%;
+  top: 23.5%;
+  z-index: 2;
+}
+
+.hs-mascot img {
+  width: 100%;
+  height: auto;
+  display: block;
+  filter: drop-shadow(0 18px 24px rgb(76 52 180 / 0.18));
+}
+
+.hs-comment {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 66%;
+  z-index: 4;
+}
+
+.hs-reply {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 70%;
+  z-index: 4;
+}
+
+.hs-heart {
+  position: absolute;
+  right: 6%;
+  top: 22%;
+  width: 11%;
+  z-index: 3;
+}
+
+.hs-plane {
+  position: absolute;
+  right: 1%;
+  top: 44%;
+  width: 10%;
+  z-index: 3;
+}
+
+.hs-path {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.hs-path-wide {
+  display: none;
+}
+
+.hs-card {
+  font-size: clamp(12px, 3.6cqw, 14px);
+}
+
+/* Wide composition (desktop / large tablets) */
+@container (min-width: 500px) {
+  .hs-scene {
+    aspect-ratio: 1 / 1;
+  }
+  .hs-glow {
+    top: 48%;
+    width: 100%;
+  }
+  .hs-orbit {
+    top: 46%;
+    width: 82%;
+  }
+  .hs-platform {
+    left: 23.5%;
+    width: 64%;
+    top: 69%;
+  }
+  .hs-shadow {
+    left: 39%;
+    width: 33%;
+    top: 72.4%;
+    height: 4.6%;
+  }
+  .hs-mascot {
+    left: 30%;
+    width: 51%;
+    top: 19%;
+  }
+  .hs-comment {
+    left: 0;
+    top: 2%;
+    width: 43%;
+  }
+  .hs-reply {
+    right: 0;
+    bottom: 8%;
+    width: 47%;
+  }
+  .hs-heart {
+    right: 11%;
+    top: 7%;
+    width: 8.4%;
+  }
+  .hs-plane {
+    right: 2%;
+    top: 31%;
+    width: 8%;
+  }
+  .hs-path-narrow {
+    display: none;
+  }
+  .hs-path-wide {
+    display: block;
+  }
+  .hs-card {
+    font-size: clamp(12.5px, 2.45cqw, 14.5px);
+  }
+}
+
+@container (min-width: 500px) and (max-width: 560px) {
+  .hs-comment {
+    width: 47%;
+  }
+  .hs-reply {
+    width: 50%;
+  }
+}

@@ -1,0 +1,888 @@
+// Beevo data model. All tables live in the private `app` schema, which is NOT exposed through the
+// Supabase Data API (PostgREST). Tenant isolation is enforced twice: explicit user scoping in the API
+// and PostgreSQL row-level security (see migrations/*_rls). `auth.users` is owned by Supabase and is
+// referenced only from SQL migrations.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+  runtime      = "nodejs"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["app"]
+}
+
+// ───────────── Enums ─────────────
+
+enum Role {
+  admin
+  @@schema("app")
+}
+
+enum CustomerStatus {
+  active
+  suspended
+  deletion_scheduled
+  @@schema("app")
+}
+
+enum PlanId {
+  starter
+  growth
+  pro
+  @@schema("app")
+}
+
+enum BillingInterval {
+  monthly
+  annual
+  @@schema("app")
+}
+
+enum SubscriptionStatus {
+  pending
+  active
+  on_hold
+  cancelled
+  failed
+  expired
+  @@schema("app")
+}
+
+enum PaymentStatus {
+  succeeded
+  failed
+  processing
+  cancelled
+  @@schema("app")
+}
+
+enum DisputeStatus {
+  opened
+  challenged
+  accepted
+  cancelled
+  expired
+  won
+  lost
+  @@schema("app")
+}
+
+enum CheckoutStatus {
+  pending
+  succeeded
+  failed
+  expired
+  cancelled
+  @@schema("app")
+}
+
+enum CheckoutPurpose {
+  new_subscription
+  plan_change
+  @@schema("app")
+}
+
+enum ConnectionStatus {
+  connected
+  needs_reconnect
+  disconnected
+  @@schema("app")
+}
+
+enum PermissionStatus {
+  granted
+  missing
+  expired
+  @@schema("app")
+}
+
+enum AccountType {
+  business
+  creator
+  personal
+  unknown
+  @@schema("app")
+}
+
+enum MediaType {
+  image
+  carousel
+  video
+  reel
+  @@schema("app")
+}
+
+enum AutomationStatus {
+  draft
+  active
+  paused
+  @@schema("app")
+}
+
+enum TriggerType {
+  any_comment
+  keyword
+  @@schema("app")
+}
+
+/// Reply pipeline state for one comment. Terminal: IGNORED, NOT_MATCHED, INELIGIBLE, SENT, FAILED.
+/// AMBIGUOUS is resolved only by reconciliation against Meta (never re-sent automatically).
+enum ReplyState {
+  RECEIVED
+  IGNORED
+  NOT_MATCHED
+  INELIGIBLE
+  RESERVED
+  SENDING
+  SENT
+  FAILED
+  AMBIGUOUS
+  @@schema("app")
+}
+
+enum DeliveryReason {
+  keyword_not_matched
+  own_comment
+  already_replied
+  reply_window_expired
+  reply_allowance_reached
+  automation_paused
+  permission_missing
+  recipient_unavailable
+  instagram_error
+  rate_limited
+  subscription_inactive
+  reels_not_supported
+  account_over_allowance
+  no_automation
+  unsupported_event
+  outcome_unknown
+  marked_not_delivered
+  @@schema("app")
+}
+
+enum MetaClassification {
+  ok
+  rate_limited
+  permission_error
+  token_expired
+  window_expired
+  recipient_unavailable
+  invalid_request
+  platform_error
+  not_attempted
+  timeout
+  @@schema("app")
+}
+
+enum ExportStatus {
+  queued
+  processing
+  ready
+  failed
+  expired
+  @@schema("app")
+}
+
+enum SupportCategory {
+  connection
+  automation
+  delivery
+  billing
+  account
+  other
+  @@schema("app")
+}
+
+enum ContactTopic {
+  sales
+  billing
+  account
+  privacy
+  partnership
+  other
+  @@schema("app")
+}
+
+enum TestimonialState {
+  pending_review
+  evidence_required
+  consent_required
+  approved
+  rejected
+  published
+  unpublished
+  @@schema("app")
+}
+
+enum TestimonialSource {
+  customer_form
+  admin_recorded
+  @@schema("app")
+}
+
+enum EvidenceKind {
+  customer_account
+  screenshot
+  document
+  email
+  note
+  @@schema("app")
+}
+
+enum PortraitRights {
+  none
+  granted
+  withdrawn
+  @@schema("app")
+}
+
+enum AuditActorType {
+  admin
+  system
+  customer
+  @@schema("app")
+}
+
+enum AuditResult {
+  success
+  failure
+  denied
+  @@schema("app")
+}
+
+// ───────────── Identity ─────────────
+
+/// One row per Supabase auth user (id = auth.users.id). Created by the auth.users trigger.
+model Profile {
+  id                   String         @id @db.Uuid
+  email                String
+  name                 String?
+  emailVerified        Boolean        @default(false) @map("email_verified")
+  status               CustomerStatus @default(active)
+  suspendedAt          DateTime?      @map("suspended_at") @db.Timestamptz(3)
+  suspensionReason     String?        @map("suspension_reason")
+  signupPlanIntent     PlanId?        @map("signup_plan_intent")
+  signupIntervalIntent BillingInterval? @map("signup_interval_intent")
+  termsAcceptedAt      DateTime?      @map("terms_accepted_at") @db.Timestamptz(3)
+  lastActiveAt         DateTime?      @map("last_active_at") @db.Timestamptz(3)
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  role               RoleAssignment?
+  billingCustomer    BillingCustomer?
+  subscriptions      Subscription[]
+  checkoutSessions   CheckoutSession[]
+  payments           Payment[]
+  instagramAccounts  InstagramAccount[]
+  oauthStates        OAuthState[]
+  automations        Automation[]
+  automationRequests AutomationRequest[]
+  usagePeriods       UsagePeriod[]
+  supportTickets     SupportTicket[]
+  dataExports        DataExport[]
+  testimonials       Testimonial[]
+
+  @@index([createdAt])
+  @@index([email])
+  @@map("profiles")
+  @@schema("app")
+}
+
+/// Server-side role table. No row = customer. Never derived from user_metadata.
+model RoleAssignment {
+  userId    String   @id @map("user_id") @db.Uuid
+  role      Role
+  grantedBy String?  @map("granted_by")
+  grantedAt DateTime @default(now()) @map("granted_at") @db.Timestamptz(3)
+  user      Profile  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("role_assignments")
+  @@schema("app")
+}
+
+// ───────────── Billing ─────────────
+
+model BillingCustomer {
+  userId             String   @id @map("user_id") @db.Uuid
+  providerCustomerId String   @unique @map("provider_customer_id")
+  billingEmail       String?  @map("billing_email")
+  country            String?
+  paymentMethod      String?  @map("payment_method") // "card •••• 4242" at most
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user               Profile  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("billing_customers")
+  @@schema("app")
+}
+
+model Subscription {
+  id                     String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                 String             @map("user_id") @db.Uuid
+  providerSubscriptionId String             @unique @map("provider_subscription_id")
+  plan                   PlanId
+  interval               BillingInterval
+  status                 SubscriptionStatus
+  amount                 Int // paise, recurring price as reported by Dodo
+  currency               String             @default("INR")
+  currentPeriodStart     DateTime?          @map("current_period_start") @db.Timestamptz(3)
+  currentPeriodEnd       DateTime?          @map("current_period_end") @db.Timestamptz(3)
+  renewsAt               DateTime?          @map("renews_at") @db.Timestamptz(3)
+  cancelAtPeriodEnd      Boolean            @default(false) @map("cancel_at_period_end")
+  cancelledAt            DateTime?          @map("cancelled_at") @db.Timestamptz(3)
+  scheduledPlan          PlanId?            @map("scheduled_plan")
+  scheduledInterval      BillingInterval?   @map("scheduled_interval")
+  scheduledEffectiveAt   DateTime?          @map("scheduled_effective_at") @db.Timestamptz(3)
+  lastPaymentStatus      String             @default("none") @map("last_payment_status")
+  /// Usage periods are whole months counted from this instant (also on annual plans).
+  usageAnchor            DateTime           @map("usage_anchor") @db.Timestamptz(3)
+  /// Timestamp of the newest provider event applied; older events are ignored (out-of-order safety).
+  providerUpdatedAt      DateTime           @map("provider_updated_at") @db.Timestamptz(3)
+  lastSyncedAt           DateTime?          @map("last_synced_at") @db.Timestamptz(3)
+  createdAt              DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user                   Profile            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payments               Payment[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@map("subscriptions")
+  @@schema("app")
+}
+
+model CheckoutSession {
+  id                     String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                 String          @map("user_id") @db.Uuid
+  purpose                CheckoutPurpose @default(new_subscription)
+  plan                   PlanId
+  interval               BillingInterval
+  status                 CheckoutStatus  @default(pending)
+  providerSessionId      String?         @unique @map("provider_session_id")
+  checkoutUrl            String?         @map("checkout_url")
+  providerSubscriptionId String?         @map("provider_subscription_id")
+  requestKey             String?         @map("request_key")
+  expiresAt              DateTime        @map("expires_at") @db.Timestamptz(3)
+  createdAt              DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user                   Profile         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("checkout_sessions")
+  @@schema("app")
+}
+
+model Payment {
+  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            String?         @map("user_id") @db.Uuid // null after account deletion (financial record retained)
+  subscriptionId    String?         @map("subscription_id") @db.Uuid
+  /// Dodo subscription id as reported on the payment; lets a later subscription event adopt an early payment (B-004).
+  providerSubscriptionId String?    @map("provider_subscription_id")
+  providerPaymentId String          @unique @map("provider_payment_id")
+  amount            Int
+  taxAmount         Int?            @map("tax_amount")
+  currency          String          @default("INR")
+  status            PaymentStatus
+  failureReason     String?         @map("failure_reason")
+  plan              PlanId?
+  interval          BillingInterval?
+  description       String
+  invoiceAvailable  Boolean         @default(false) @map("invoice_available")
+  providerCreatedAt DateTime        @map("provider_created_at") @db.Timestamptz(3)
+  providerUpdatedAt DateTime        @map("provider_updated_at") @db.Timestamptz(3)
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user              Profile?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  subscription      Subscription?   @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  disputes          Dispute[]
+
+  @@index([userId, providerCreatedAt])
+  @@index([status, providerCreatedAt])
+  @@map("payments")
+  @@schema("app")
+}
+
+model Dispute {
+  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentId         String        @map("payment_id") @db.Uuid
+  providerDisputeId String        @unique @map("provider_dispute_id")
+  status            DisputeStatus
+  reason            String?
+  openedAt          DateTime      @map("opened_at") @db.Timestamptz(3)
+  providerUpdatedAt DateTime      @map("provider_updated_at") @db.Timestamptz(3)
+  updatedAt         DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  payment           Payment       @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@map("disputes")
+  @@schema("app")
+}
+
+/// Dodo webhook deliveries, de-duplicated by the Standard Webhooks `webhook-id`.
+model DodoWebhookEvent {
+  webhookId   String    @id @map("webhook_id")
+  eventType   String    @map("event_type")
+  receivedAt  DateTime  @default(now()) @map("received_at") @db.Timestamptz(3)
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(3)
+  result      String    @default("received") // received | applied | ignored | stale | failed
+  errorCode   String?   @map("error_code")
+  bodySha256  String    @map("body_sha256")
+
+  @@index([receivedAt])
+  @@map("dodo_webhook_events")
+  @@schema("app")
+}
+
+// ───────────── Instagram ─────────────
+
+model InstagramAccount {
+  id                 String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId             String           @map("user_id") @db.Uuid
+  /// Instagram professional account ID (`user_id` from /me; `entry[].id` in webhooks).
+  igAccountId        String           @map("ig_account_id")
+  /// App-scoped Instagram user ID (`id` from /me).
+  igAppScopedId      String?          @map("ig_app_scoped_id")
+  username           String
+  displayName        String?          @map("display_name")
+  profilePictureUrl  String?          @map("profile_picture_url")
+  accountType        AccountType      @default(unknown) @map("account_type")
+  connectionStatus   ConnectionStatus @default(connected) @map("connection_status")
+  permissionStatus   PermissionStatus @default(granted) @map("permission_status")
+  grantedScopes      String[]         @default([]) @map("granted_scopes")
+  missingPermissions String[]         @default([]) @map("missing_permissions")
+  /// AES-256-GCM: base64(iv|tag|ciphertext). Never returned by any endpoint or written to logs.
+  tokenCiphertext    String?          @map("token_ciphertext")
+  tokenKeyVersion    Int              @default(1) @map("token_key_version")
+  tokenExpiresAt     DateTime?        @map("token_expires_at") @db.Timestamptz(3)
+  tokenRefreshedAt   DateTime?        @map("token_refreshed_at") @db.Timestamptz(3)
+  webhookSubscribed  Boolean          @default(false) @map("webhook_subscribed")
+  /// Set only from a recorded Reels proof (integration_records.reels_proof). Default false.
+  reelsCapability    Boolean          @default(false) @map("reels_capability")
+  connectedAt        DateTime         @default(now()) @map("connected_at") @db.Timestamptz(3)
+  lastSyncedAt       DateTime?        @map("last_synced_at") @db.Timestamptz(3)
+  mediaSyncedAt      DateTime?        @map("media_synced_at") @db.Timestamptz(3)
+  disconnectedAt     DateTime?        @map("disconnected_at") @db.Timestamptz(3)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user               Profile          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  media              InstagramMedia[]
+  automations        Automation[]
+
+  @@unique([userId, igAccountId])
+  @@index([igAccountId])
+  @@map("instagram_accounts")
+  @@schema("app")
+}
+
+/// One-time OAuth state: random 256-bit value (only its SHA-256 is stored), bound to the user, 10-minute expiry, single use.
+model OAuthState {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stateHash          String    @unique @map("state_hash")
+  userId             String    @map("user_id") @db.Uuid
+  reconnectAccountId String?   @map("reconnect_account_id") @db.Uuid
+  returnTo           String    @map("return_to")
+  expiresAt          DateTime  @map("expires_at") @db.Timestamptz(3)
+  consumedAt         DateTime? @map("consumed_at") @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  user               Profile   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("oauth_states")
+  @@schema("app")
+}
+
+model InstagramMedia {
+  id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId        String           @map("account_id") @db.Uuid
+  userId           String           @map("user_id") @db.Uuid
+  igMediaId        String           @map("ig_media_id")
+  type             MediaType
+  mediaProductType String?          @map("media_product_type")
+  caption          String?
+  thumbnailUrl     String?          @map("thumbnail_url")
+  permalink        String?
+  postedAt         DateTime         @map("posted_at") @db.Timestamptz(3)
+  commentsEnabled  Boolean          @default(true) @map("comments_enabled")
+  available        Boolean          @default(true)
+  syncedAt         DateTime         @default(now()) @map("synced_at") @db.Timestamptz(3)
+  account          InstagramAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, igMediaId])
+  @@index([accountId, postedAt(sort: Desc)])
+  @@map("instagram_media")
+  @@schema("app")
+}
+
+// ───────────── Automations ─────────────
+
+model Automation {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String           @map("user_id") @db.Uuid
+  accountId       String           @map("account_id") @db.Uuid
+  igMediaId       String           @map("ig_media_id")
+  mediaType       MediaType        @map("media_type")
+  mediaCaption    String?          @map("media_caption")
+  mediaThumbnail  String?          @map("media_thumbnail")
+  mediaPermalink  String?          @map("media_permalink")
+  mediaPostedAt   DateTime?        @map("media_posted_at") @db.Timestamptz(3)
+  name            String
+  status          AutomationStatus @default(draft)
+  triggerType     TriggerType      @map("trigger_type")
+  /// Canonical keywords (beevo-keyword-v1). Empty for any_comment.
+  keywords        String[]         @default([])
+  replyText       String           @map("reply_text")
+  replyLinks      String[]         @default([]) @map("reply_links")
+  version         Int              @default(1)
+  publishedAt     DateTime?        @map("published_at") @db.Timestamptz(3)
+  pausedReason    String?          @map("paused_reason")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user            Profile          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account         InstagramAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  commentEvents   CommentEvent[]
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@index([accountId, igMediaId, status])
+  @@map("automations")
+  @@schema("app")
+}
+
+/// Idempotency for automation create/update: one stored result per (user, requestKey).
+model AutomationRequest {
+  userId       String   @map("user_id") @db.Uuid
+  requestKey   String   @map("request_key") @db.Uuid
+  automationId String   @map("automation_id") @db.Uuid
+  outcome      String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  user         Profile  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, requestKey])
+  @@map("automation_requests")
+  @@schema("app")
+}
+
+// ───────────── Delivery pipeline ─────────────
+
+/// One signed Meta webhook POST (body hash only — the body itself is not stored).
+model MetaWebhookEvent {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bodySha256     String   @unique @map("body_sha256")
+  receivedAt     DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  changeCount    Int      @map("change_count")
+  processedCount Int      @default(0) @map("processed_count")
+  correlationId  String   @map("correlation_id")
+
+  @@index([receivedAt])
+  @@map("meta_webhook_events")
+  @@schema("app")
+}
+
+/// One comment seen by Beevo. UNIQUE (ig_account_id, comment_id) is the de-duplication guarantee.
+model CommentEvent {
+  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  igAccountId       String          @map("ig_account_id")
+  commentId         String          @map("comment_id")
+  accountId         String?         @map("account_id") @db.Uuid
+  userId            String?         @map("user_id") @db.Uuid
+  automationId      String?         @map("automation_id") @db.Uuid
+  igMediaId         String?         @map("ig_media_id")
+  mediaProductType  String?         @map("media_product_type")
+  commenterIgId     String?         @map("commenter_ig_id")
+  commenterUsername String?         @map("commenter_username")
+  /// First 120 characters only (shown in history). Purged by retention.
+  textExcerpt       String?         @map("text_excerpt")
+  /// Full comment text, kept only while state = RECEIVED awaiting processing; cleared afterwards.
+  pendingText       String?         @map("pending_text")
+  matchedKeyword    String?         @map("matched_keyword")
+  state             ReplyState      @default(RECEIVED)
+  reason            DeliveryReason?
+  webhookEventId    String?         @map("webhook_event_id") @db.Uuid
+  correlationId     String          @map("correlation_id")
+  receivedAt        DateTime        @default(now()) @map("received_at") @db.Timestamptz(3)
+  updatedAt         DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  automation        Automation?     @relation(fields: [automationId], references: [id], onDelete: SetNull)
+  attempts          ReplyAttempt[]
+
+  @@unique([igAccountId, commentId])
+  @@index([automationId, receivedAt(sort: Desc)])
+  @@index([userId, receivedAt(sort: Desc)])
+  @@index([state, receivedAt])
+  @@map("comment_events")
+  @@schema("app")
+}
+
+/// One call (or decision not to call) to Meta's private-reply endpoint. Attempt 1 is automatic;
+/// attempt 2+ only via an explicit, audited user/admin retry of a definite FAILED (never AMBIGUOUS).
+model ReplyAttempt {
+  id               String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  commentEventId   String             @map("comment_event_id") @db.Uuid
+  attempt          Int                @default(1)
+  state            ReplyState
+  usagePeriodId    String?            @map("usage_period_id") @db.Uuid
+  /// true while a usage unit is reserved and not yet confirmed or released.
+  reservationHeld  Boolean            @default(false) @map("reservation_held")
+  classification   MetaClassification @default(not_attempted)
+  httpStatus       Int?               @map("http_status")
+  errorCode        Int?               @map("error_code")
+  errorSubcode     Int?               @map("error_subcode")
+  errorType        String?            @map("error_type")
+  errorMessage     String?            @map("error_message")
+  fbtraceId        String?            @map("fbtrace_id")
+  messageId        String?            @map("message_id")
+  replyBytes       Int?               @map("reply_bytes")
+  startedAt        DateTime           @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt       DateTime?          @map("finished_at") @db.Timestamptz(3)
+  durationMs       Int?               @map("duration_ms")
+  reconciledAt     DateTime?          @map("reconciled_at") @db.Timestamptz(3)
+  reconciledBy     String?            @map("reconciled_by")
+  commentEvent     CommentEvent       @relation(fields: [commentEventId], references: [id], onDelete: Cascade)
+  usagePeriod      UsagePeriod?       @relation(fields: [usagePeriodId], references: [id], onDelete: SetNull)
+
+  @@unique([commentEventId, attempt])
+  @@index([state, startedAt])
+  @@map("reply_attempts")
+  @@schema("app")
+}
+
+/// Billing-month usage. Reservation and confirmation are single conditional UPDATEs (safe under concurrency).
+model UsagePeriod {
+  id          String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String         @map("user_id") @db.Uuid
+  periodStart DateTime       @map("period_start") @db.Timestamptz(3)
+  periodEnd   DateTime       @map("period_end") @db.Timestamptz(3)
+  replyLimit  Int            @map("reply_limit")
+  reserved    Int            @default(0)
+  confirmed   Int            @default(0)
+  updatedAt   DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user        Profile        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  attempts    ReplyAttempt[]
+
+  @@unique([userId, periodStart])
+  @@map("usage_periods")
+  @@schema("app")
+}
+
+// ───────────── Support & contact ─────────────
+
+model SupportTicket {
+  id                 String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference          String          @unique
+  userId             String?         @map("user_id") @db.Uuid
+  name               String?
+  email              String
+  category           SupportCategory
+  subject            String
+  message            String
+  instagramAccountId String?         @map("instagram_account_id") @db.Uuid
+  instagramUsername  String?         @map("instagram_username")
+  priority           Boolean         @default(false)
+  status             String          @default("open")
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  user               Profile?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@map("support_tickets")
+  @@schema("app")
+}
+
+model ContactMessage {
+  id        String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference String       @unique
+  name      String
+  email     String
+  topic     ContactTopic
+  message   String
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("contact_messages")
+  @@schema("app")
+}
+
+// ───────────── Data rights ─────────────
+
+model DataExport {
+  id            String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String       @map("user_id") @db.Uuid
+  status        ExportStatus @default(processing)
+  storagePath   String?      @map("storage_path")
+  sizeBytes     Int?         @map("size_bytes")
+  failureReason String?      @map("failure_reason")
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  completedAt   DateTime?    @map("completed_at") @db.Timestamptz(3)
+  expiresAt     DateTime?    @map("expires_at") @db.Timestamptz(3)
+  user          Profile      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("data_exports")
+  @@schema("app")
+}
+
+model Consent {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  kind        String // terms_privacy | testimonial
+  version     String
+  givenAt     DateTime  @default(now()) @map("given_at") @db.Timestamptz(3)
+  withdrawnAt DateTime? @map("withdrawn_at") @db.Timestamptz(3)
+  subjectId   String?   @map("subject_id") @db.Uuid
+
+  @@index([userId, kind])
+  @@map("consents")
+  @@schema("app")
+}
+
+// ───────────── Testimonials ─────────────
+
+model Testimonial {
+  id                     String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                 String            @map("user_id") @db.Uuid
+  version                Int               @default(1)
+  state                  TestimonialState
+  source                 TestimonialSource
+  text                   String
+  publicName             String            @map("public_name")
+  publicRole             String?           @map("public_role")
+  materialDeclared       Boolean           @default(false) @map("material_declared")
+  materialReceived       Boolean           @default(false) @map("material_received")
+  materialDetails        String?           @map("material_details")
+  portraitPath           String?           @map("portrait_path")
+  portraitRights         PortraitRights    @default(none) @map("portrait_rights")
+  portraitRightsAt       DateTime?         @map("portrait_rights_at") @db.Timestamptz(3)
+  consentVersion         String?           @map("consent_version")
+  consentGivenAt         DateTime?         @map("consent_given_at") @db.Timestamptz(3)
+  consentWithdrawnAt     DateTime?         @map("consent_withdrawn_at") @db.Timestamptz(3)
+  /// SHA-256 of text|publicName|publicRole at the moment consent was given.
+  consentContentHash     String?           @map("consent_content_hash")
+  reviewer               String?
+  reviewedAt             DateTime?         @map("reviewed_at") @db.Timestamptz(3)
+  reviewNotes            String?           @map("review_notes")
+  customerNote           String?           @map("customer_note")
+  publishedAt            DateTime?         @map("published_at") @db.Timestamptz(3)
+  submittedAt            DateTime          @default(now()) @map("submitted_at") @db.Timestamptz(3)
+  updatedAt              DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user                   Profile           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  evidence               TestimonialEvidence[]
+  events                 TestimonialEvent[]
+
+  @@index([state, updatedAt])
+  @@map("testimonials")
+  @@schema("app")
+}
+
+model TestimonialEvidence {
+  id            String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  testimonialId String       @map("testimonial_id") @db.Uuid
+  kind          EvidenceKind
+  description   String
+  addedBy       String       @map("added_by")
+  filePath      String?      @map("file_path")
+  fileName      String?      @map("file_name")
+  addedAt       DateTime     @default(now()) @map("added_at") @db.Timestamptz(3)
+  testimonial   Testimonial  @relation(fields: [testimonialId], references: [id], onDelete: Cascade)
+
+  @@map("testimonial_evidence")
+  @@schema("app")
+}
+
+model TestimonialEvent {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  testimonialId String      @map("testimonial_id") @db.Uuid
+  at            DateTime    @default(now()) @db.Timestamptz(3)
+  actor         String
+  action        String
+  note          String?
+  testimonial   Testimonial @relation(fields: [testimonialId], references: [id], onDelete: Cascade)
+
+  @@index([testimonialId, at])
+  @@map("testimonial_events")
+  @@schema("app")
+}
+
+// ───────────── Operations ─────────────
+
+/// Append-only (UPDATE/DELETE blocked by trigger except the audited retention purge).
+model AuditLog {
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  occurredAt    DateTime       @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  actorType     AuditActorType @map("actor_type")
+  actorId       String?        @map("actor_id")
+  actorEmail    String?        @map("actor_email")
+  actorName     String?        @map("actor_name")
+  action        String
+  targetType    String         @map("target_type")
+  targetId      String         @map("target_id")
+  targetLabel   String?        @map("target_label")
+  /// Customer the entry concerns (for the customer detail view and DPDP access requests).
+  subjectUserId String?        @map("subject_user_id") @db.Uuid
+  result        AuditResult
+  reason        String?
+  correlationId String         @map("correlation_id")
+  metadata      Json           @default("{}")
+  changes       Json           @default("[]")
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([targetType, targetId])
+  @@index([subjectUserId, occurredAt(sort: Desc)])
+  @@index([correlationId])
+  @@map("audit_logs")
+  @@schema("app")
+}
+
+/// Generic idempotency record: (scope, actor, key) → stored JSON result.
+model IdempotencyKey {
+  scope      String
+  actorId    String   @map("actor_id")
+  key        String
+  result     Json
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@id([scope, actorId, key])
+  @@map("idempotency_keys")
+  @@schema("app")
+}
+
+/// Fixed-window counters for rate limiting (no Redis).
+model RateLimit {
+  bucket      String
+  windowStart DateTime @map("window_start") @db.Timestamptz(3)
+  count       Int      @default(0)
+
+  @@id([bucket, windowStart])
+  @@index([windowStart])
+  @@map("rate_limits")
+  @@schema("app")
+}
+
+/// Recorded external approvals and proofs (Meta Advanced Access, Reels proof, Dodo merchant review…).
+model IntegrationRecord {
+  key         String   @id
+  status      String // operational | pending_approval | blocked | rejected | not_applicable | unverified
+  evidence    String // recorded_approval | manual_record | health_check
+  reference   String?
+  summary     String
+  recordedBy  String   @map("recorded_by")
+  recordedAt  DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  @@map("integration_records")
+  @@schema("app")
+}
+
+model EmailLog {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dedupeKey         String   @unique @map("dedupe_key")
+  userId            String?  @map("user_id") @db.Uuid
+  template          String
+  status            String // sent | failed | skipped
+  providerMessageId String?  @map("provider_message_id")
+  errorCode         String?  @map("error_code")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([userId, createdAt])
+  @@map("email_log")
+  @@schema("app")
+}
