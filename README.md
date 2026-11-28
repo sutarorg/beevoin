@@ -34,3 +34,12 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Environment variables
+
+There are two templates, one per deployable app:
+
+- **Web app (Next.js, repo root):** copy [`.env.example`](.env.example) to `.env.local`, or set the values in Vercel.
+- **API (NestJS, `backend/`):** copy [`backend/.env.example`](backend/.env.example) to `backend/.env`, then run `node --env-file=.env dist/main.js`.
+
+With `APP_ENV=production` or `staging` the API refuses to start until every integration (Supabase, Meta, Dodo, Resend, token encryption) is configured. Never commit real values.
