@@ -81,7 +81,7 @@ export default async function OverviewPage() {
                 title="Connect your Instagram account"
                 actions={<Link href="/dashboard/instagram" className={primaryBtn}>Connect Instagram</Link>}
               >
-                <p>Beevo works with Instagram <strong className="font-semibold text-ink-950">Professional accounts</strong> (Business or Creator). You’ll sign in on Instagram’s own page and approve access — Beevo never asks for your password.</p>
+                <p>Beevo works with Instagram <strong className="font-semibold text-ink-950">Professional accounts</strong> (Business or Creator). You’ll sign in on Meta’s own page (with Instagram or Facebook), choose your business portfolio and Instagram account, and approve access. Beevo never asks for your password.</p>
               </EmptyState>
               <span id="connect-title" className="sr-only">Instagram connection required</span>
             </Card>

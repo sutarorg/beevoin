@@ -74,7 +74,7 @@ export const integrationStatus: Record<IntegrationStatus, L> = {
 
 export const integrationInfo: Record<IntegrationKey, { label: string; group: "Meta" | "Payments" | "Email" | "Platform"; what: string }> = {
   meta_app: { label: "Meta app", group: "Meta", what: "App mode, review status and business verification of the Beevo Meta app." },
-  meta_oauth: { label: "Instagram OAuth", group: "Meta", what: "Instagram Login authorisation round-trip and redirect URI." },
+  meta_oauth: { label: "Instagram OAuth", group: "Meta", what: "Meta login round-trip (Unified Login or Instagram Login), configuration ID and redirect URI." },
   meta_permissions: { label: "Permissions", group: "Meta", what: "Advanced access for instagram_business_basic, instagram_business_manage_comments and instagram_business_manage_messages." },
   meta_webhook: { label: "Comment webhook", group: "Meta", what: "Subscription to the comments field, signature verification and last delivery received." },
   posts_capability: { label: "Posts capability", group: "Meta", what: "End-to-end proof: a post comment event followed by a confirmed private reply." },

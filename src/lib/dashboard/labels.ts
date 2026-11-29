@@ -28,6 +28,7 @@ export const permissionStatus: Record<PermissionStatus, L> = {
 export const accountType: Record<AccountType, string> = {
   business: "Business account",
   creator: "Creator account",
+  professional: "Professional account",
   personal: "Personal account",
   unknown: "Account type unknown",
 };

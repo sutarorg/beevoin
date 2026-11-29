@@ -103,6 +103,8 @@ enum PermissionStatus {
 enum AccountType {
   business
   creator
+  /// Unified Login: shared through a business portfolio, so professional, but Graph doesn't say Business vs Creator.
+  professional
   personal
   unknown
   @@schema("app")
@@ -444,8 +446,12 @@ model InstagramAccount {
   userId             String           @map("user_id") @db.Uuid
   /// Instagram professional account ID (`user_id` from /me; `entry[].id` in webhooks).
   igAccountId        String           @map("ig_account_id")
-  /// App-scoped Instagram user ID (`id` from /me).
+  /// Instagram Login: app-scoped Instagram user ID (`id` from /me). Unified Login: app-scoped ID of the business
+  /// integration system user (`id` from /me).
   igAppScopedId      String?          @map("ig_app_scoped_id")
+  /// Unified Login only: the client's business portfolio ID (`client_business_id` from /me). Needed for Meta's
+  /// Business Integration System User token management API.
+  metaClientBusinessId String?        @map("meta_client_business_id")
   username           String
   displayName        String?          @map("display_name")
   profilePictureUrl  String?          @map("profile_picture_url")

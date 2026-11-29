@@ -9,12 +9,38 @@ import { log } from "../../common/logger.js";
 import type { InstagramAccount as AccountRow, InstagramMedia as MediaRow, MediaType } from "../../generated/prisma/client.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { SubscriptionsService } from "../subscriptions/subscriptions.service.js";
-import { MetaApiError, MetaClient, REQUIRED_SCOPES, type IgMediaItem } from "./meta-client.js";
+import { MetaApiError, MetaClient, requiredScopes, type IgMediaItem, type IgProfile } from "./meta-client.js";
 
 const OAUTH_TTL_MS = 10 * 60_000;
 /** Refresh when the token is at least a day old and has less than this left (Meta: refreshable after 24 h, valid 60 days). */
 const REFRESH_WHEN_REMAINING_MS = 45 * 86_400_000;
 const MEDIA_CACHE_MS = 10 * 60_000;
+
+/** Normalised result of either login setup, before anything is stored. */
+interface Grant {
+  accessToken: string;
+  permissions: string[];
+  expiresAt: Date | null;
+  profile: IgProfile;
+  appScopedId: string | null;
+  clientBusinessId: string | null;
+}
+
+/**
+ * Unified Login can share several Instagram accounts in one login. Beevo connects one per login:
+ * the account being reconnected, otherwise the first shared account this customer hasn't connected yet,
+ * otherwise the first shared account (a plain re-login refreshes its token).
+ */
+export function pickSharedAccount<T extends { igAccountId: string }>(shared: T[], reconnectIgAccountId: string | null, alreadyConnected: Set<string>): T | null {
+  if (!shared.length) return null;
+  if (reconnectIgAccountId) return shared.find((a) => a.igAccountId === reconnectIgAccountId) ?? null;
+  return shared.find((a) => !alreadyConnected.has(a.igAccountId)) ?? shared[0];
+}
+
+/** Business, Creator, or (Unified Login) a professional account shared through a business portfolio. */
+export function isProfessional(type: string): boolean {
+  return type === "business" || type === "creator" || type === "professional";
+}
 
 export type MediaIneligibleReason = "reels_not_supported" | "unsupported_type" | "unavailable" | "comments_disabled";
 
@@ -104,7 +130,9 @@ export class InstagramService {
     }
     const refreshedAt = (account.tokenRefreshedAt ?? account.connectedAt).getTime();
     const remaining = account.tokenExpiresAt ? account.tokenExpiresAt.getTime() - now : Infinity;
-    if (now - refreshedAt >= 86_400_000 && remaining < REFRESH_WHEN_REMAINING_MS) {
+    // Unified Login tokens (Business Integration System User) can't be refreshed with ig_refresh_token: when one
+    // has an expiry and reaches it, the account is marked needs_reconnect above.
+    if (this.config.meta?.loginMode === "instagram" && now - refreshedAt >= 86_400_000 && remaining < REFRESH_WHEN_REMAINING_MS) {
       try {
         const fresh = await this.meta.refresh(token);
         await this.db.system.instagramAccount.update({
@@ -177,21 +205,13 @@ export class InstagramService {
     if (consumed.count !== 1) throw invalid;
     if (input.error || !input.code) return { accountId: null, returnTo: row.returnTo, status: "cancelled" };
 
-    let short: Awaited<ReturnType<MetaClient["exchangeCode"]>>;
-    let long: Awaited<ReturnType<MetaClient["longLived"]>>;
-    let profile: Awaited<ReturnType<MetaClient["profile"]>>;
-    try {
-      short = await this.meta.exchangeCode(input.code);
-      long = await this.meta.longLived(short.accessToken);
-      profile = await this.meta.profile(long.accessToken);
-    } catch (e) {
-      log.warn("instagram.oauth_exchange_failed", { classification: e instanceof MetaApiError ? e.classification : "unknown", code: e instanceof MetaApiError ? e.info.code : null });
-      throw new ApiError(502, "oauth_failed", "Instagram didn’t complete the connection. Please try again.");
-    }
+    const reconnectRow = row.reconnectAccountId ? await this.db.system.instagramAccount.findFirst({ where: { id: row.reconnectAccountId, userId: user.id }, select: { igAccountId: true } }) : null;
+    const grant = this.meta.loginMode === "unified" ? await this.grantUnified(user.id, input.code, reconnectRow?.igAccountId ?? null) : await this.grantInstagram(input.code);
+    const profile = grant.profile;
     if (profile.accountType === "personal") {
       throw new ApiError(422, "validation", "This is a personal Instagram account. Switch it to a Professional (Business or Creator) account in Instagram, then connect again.", { account: "not_professional_account" });
     }
-    const missing = REQUIRED_SCOPES.filter((s) => !short.permissions.includes(s));
+    const missing = requiredScopes(this.meta.loginMode).filter((s) => !grant.permissions.includes(s));
 
     const existingOwner = await this.db.system.instagramAccount.findFirst({ where: { igAccountId: profile.igAccountId, connectionStatus: { not: "disconnected" }, userId: { not: user.id } } });
     if (existingOwner) throw Errors.conflict("This Instagram account is already connected to a different Beevo account.");
@@ -204,31 +224,32 @@ export class InstagramService {
 
     const now = new Date();
     const base = {
-      igAppScopedId: profile.appScopedId,
+      igAppScopedId: grant.appScopedId,
+      metaClientBusinessId: grant.clientBusinessId,
       username: profile.username,
       displayName: profile.name,
       profilePictureUrl: profile.profilePictureUrl,
       accountType: profile.accountType,
-      grantedScopes: short.permissions,
+      grantedScopes: grant.permissions,
       missingPermissions: missing,
       permissionStatus: missing.length ? ("missing" as const) : ("granted" as const),
       connectionStatus: missing.length ? ("needs_reconnect" as const) : ("connected" as const),
-      tokenExpiresAt: new Date(now.getTime() + long.expiresIn * 1000),
+      tokenExpiresAt: grant.expiresAt,
       tokenRefreshedAt: now,
       tokenKeyVersion: this.key.version,
       lastSyncedAt: now,
       disconnectedAt: null,
     };
     if (account) {
-      account = await this.db.system.instagramAccount.update({ where: { id: account.id }, data: { ...base, tokenCiphertext: this.encryptToken(account.id, long.accessToken), connectedAt: account.connectionStatus === "disconnected" ? now : account.connectedAt } });
+      account = await this.db.system.instagramAccount.update({ where: { id: account.id }, data: { ...base, tokenCiphertext: this.encryptToken(account.id, grant.accessToken), connectedAt: account.connectionStatus === "disconnected" ? now : account.connectedAt } });
     } else {
       const created = await this.db.system.instagramAccount.create({ data: { ...base, userId: user.id, igAccountId: profile.igAccountId, connectedAt: now } });
-      account = await this.db.system.instagramAccount.update({ where: { id: created.id }, data: { tokenCiphertext: this.encryptToken(created.id, long.accessToken) } });
+      account = await this.db.system.instagramAccount.update({ where: { id: created.id }, data: { tokenCiphertext: this.encryptToken(created.id, grant.accessToken) } });
     }
     // Webhook subscription is a separate external call made after the record is saved (no open transaction).
     let subscribed = false;
     try {
-      subscribed = await this.meta.subscribeComments(profile.igAccountId, long.accessToken);
+      subscribed = await this.meta.subscribeComments(profile.igAccountId, grant.accessToken);
     } catch (e) {
       log.warn("instagram.subscribe_failed", { accountId: account.id, classification: e instanceof MetaApiError ? e.classification : "unknown" });
     }
@@ -239,9 +260,58 @@ export class InstagramService {
       target: { type: "instagram_account", id: account.id, label: profile.username },
       subjectUserId: user.id,
       result: "success",
-      metadata: { accountType: profile.accountType, missingPermissions: missing.join(",") || null, webhookSubscribed: subscribed },
+      metadata: { accountType: profile.accountType, missingPermissions: missing.join(",") || null, webhookSubscribed: subscribed, loginMode: this.meta.loginMode },
     });
     return { accountId: account.id, returnTo: row.returnTo, status: "success" };
+  }
+
+  private oauthFailed(e: unknown, step: string): never {
+    log.warn("instagram.oauth_exchange_failed", { step, mode: this.meta.loginMode, classification: e instanceof MetaApiError ? e.classification : "unknown", code: e instanceof MetaApiError ? e.info.code : null });
+    throw new ApiError(502, "oauth_failed", "Instagram didn’t complete the connection. Please try again.");
+  }
+
+  /** Instagram Login: code → short-lived → long-lived (≈60 days) → /me profile. */
+  private async grantInstagram(code: string): Promise<Grant> {
+    try {
+      const short = await this.meta.exchangeCode(code);
+      const long = await this.meta.longLived(short.accessToken);
+      const profile = await this.meta.profile(long.accessToken);
+      return { accessToken: long.accessToken, permissions: short.permissions, expiresAt: new Date(Date.now() + long.expiresIn * 1000), profile, appScopedId: profile.appScopedId, clientBusinessId: null };
+    } catch (e) {
+      return this.oauthFailed(e, "instagram_exchange");
+    }
+  }
+
+  /**
+   * Unified Login: code → Business Integration System User token → client business → shared Instagram accounts →
+   * profile of the chosen account. A login that shares no Instagram account is refused with a clear reason.
+   */
+  private async grantUnified(userId: string, code: string, reconnectIgAccountId: string | null): Promise<Grant> {
+    let tokenGrant: Awaited<ReturnType<MetaClient["exchangeCodeUnified"]>>;
+    let identity: Awaited<ReturnType<MetaClient["businessIdentity"]>>;
+    let shared: Awaited<ReturnType<MetaClient["assignedInstagramAccounts"]>>;
+    try {
+      tokenGrant = await this.meta.exchangeCodeUnified(code);
+      identity = await this.meta.businessIdentity(tokenGrant.accessToken);
+      shared = await this.meta.assignedInstagramAccounts(tokenGrant.accessToken);
+    } catch (e) {
+      return this.oauthFailed(e, "unified_exchange");
+    }
+    if (!shared.length) {
+      throw new ApiError(422, "validation", "No Instagram account was shared with Beevo. Connect again and select your Instagram professional account — it must belong to a Meta business portfolio.", { account: "no_instagram_account" });
+    }
+    const mine = await this.db.system.instagramAccount.findMany({ where: { userId, connectionStatus: { not: "disconnected" } }, select: { igAccountId: true } });
+    const chosen = pickSharedAccount(shared, reconnectIgAccountId, new Set(mine.map((m) => m.igAccountId)));
+    if (!chosen) {
+      throw new ApiError(422, "validation", "You shared a different Instagram account than the one you’re reconnecting. Connect again and select the original account.", { account: "account_mismatch" });
+    }
+    let profile: IgProfile;
+    try {
+      profile = await this.meta.accountProfile(chosen.igAccountId, tokenGrant.accessToken);
+    } catch (e) {
+      return this.oauthFailed(e, "unified_profile");
+    }
+    return { accessToken: tokenGrant.accessToken, permissions: tokenGrant.permissions, expiresAt: tokenGrant.expiresAt, profile, appScopedId: identity.appScopedId, clientBusinessId: identity.clientBusinessId };
   }
 
   // ───────────── Accounts ─────────────
@@ -272,7 +342,7 @@ export class InstagramService {
     const token = await this.usableToken(acc);
     if (token) {
       try {
-        const p = await this.meta.profile(token);
+        const p = this.meta.loginMode === "unified" ? await this.meta.accountProfile(acc.igAccountId, token) : await this.meta.profile(token);
         await this.db.system.instagramAccount.update({
           where: { id: acc.id },
           data: { username: p.username, displayName: p.name, profilePictureUrl: p.profilePictureUrl, accountType: p.accountType, lastSyncedAt: new Date() },
@@ -432,7 +502,7 @@ export const accountSelect = {
 type AccountView = { [K in keyof typeof accountSelect]: AccountRow[K] };
 
 export function toAccountDto(a: AccountView, autos: { id: string; name: string; status: "draft" | "active" | "paused" }[], withinAllowance: boolean) {
-  const professional = a.accountType === "business" || a.accountType === "creator";
+  const professional = isProfessional(a.accountType);
   return {
     id: a.id,
     username: a.username,

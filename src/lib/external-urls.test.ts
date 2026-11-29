@@ -4,6 +4,7 @@ import { isDodoUrl, isMetaAuthorizeUrl, qaEmulatorOrigin } from "./external-urls
 
 test("official provider hosts over https are allowed", () => {
   assert.equal(isMetaAuthorizeUrl("https://www.instagram.com/oauth/authorize?client_id=1", {}), true);
+  assert.equal(isMetaAuthorizeUrl("https://www.facebook.com/dialog/oauth?client_id=1&config_id=2", {}), true, "Unified Login");
   assert.equal(isDodoUrl("https://test.checkout.dodopayments.com/session/abc", {}), true);
   assert.equal(isDodoUrl("https://dodopayments.com/x", {}), true);
 });
@@ -11,6 +12,7 @@ test("official provider hosts over https are allowed", () => {
 test("look-alike, http and foreign hosts are rejected", () => {
   assert.equal(isMetaAuthorizeUrl("http://www.instagram.com/oauth/authorize", {}), false);
   assert.equal(isMetaAuthorizeUrl("https://www.instagram.com.evil.test/oauth", {}), false);
+  assert.equal(isMetaAuthorizeUrl("https://www.facebook.com.evil.test/dialog/oauth", {}), false);
   assert.equal(isDodoUrl("https://dodopayments.com.evil.test/pay", {}), false);
   assert.equal(isDodoUrl("https://evil-dodopayments.com/pay", {}), false);
   assert.equal(isDodoUrl("not a url", {}), false);

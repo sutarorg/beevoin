@@ -6,7 +6,7 @@ import { issueCopy, nameRules, type ValidationCode, type ValidationField } from 
 import { checkKeyword, keywordRules, normalizeKeyword, redundantKeywords } from "../../shared/keywords.js";
 import { checkLink, cleanReplyText, composeReply, replyRules, utf8Bytes } from "../../shared/message.js";
 import type { PlanId } from "../../shared/plans.js";
-import { InstagramService, type MediaIneligibleReason } from "../instagram/instagram.service.js";
+import { InstagramService, isProfessional, type MediaIneligibleReason } from "../instagram/instagram.service.js";
 import { isEntitled, SubscriptionsService } from "../subscriptions/subscriptions.service.js";
 import { UsageService, type UsageDto } from "../usage/usage.service.js";
 
@@ -106,7 +106,7 @@ export class AutomationValidationService {
         if (acc.connectionStatus === "disconnected") issues.push(issue("account", "account_disconnected"));
         else if (acc.permissionStatus === "expired" || acc.connectionStatus === "needs_reconnect") issues.push(issue("account", "permission_expired"));
         else if (acc.permissionStatus === "missing" || acc.missingPermissions.length) issues.push(issue("account", "permission_missing"));
-        else if (acc.accountType !== "business" && acc.accountType !== "creator") issues.push(issue("account", "not_professional_account"));
+        else if (!isProfessional(acc.accountType)) issues.push(issue("account", "not_professional_account"));
         else if (entitlements && !acc.withinAllowance) issues.push(issue("account", "account_over_allowance"));
       }
     }

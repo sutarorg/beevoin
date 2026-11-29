@@ -17,13 +17,14 @@ import { cn } from "@/lib/cn";
 export const metadata = { title: "Instagram Accounts" };
 
 const callbackErrors: Record<string, string> = {
-  cancelled: "You cancelled the Instagram sign-in, so nothing was connected.",
+  cancelled: "You cancelled the sign-in, so nothing was connected.",
   permissions_declined: "Some permissions weren’t approved. Beevo needs all requested permissions to read comments and send private replies.",
   not_professional_account: "That Instagram account isn’t a Professional (Business or Creator) account. Switch it in the Instagram app, then try again.",
   account_limit_reached: "Your plan’s Instagram account allowance is already in use.",
   account_already_connected: "That Instagram account is already connected to another Beevo account.",
   state_mismatch: "The sign-in request expired or didn’t match. Please start the connection again.",
-  account_mismatch: "You signed in to a different Instagram account than the one you’re reconnecting. Sign in as the original account and try again.",
+  account_mismatch: "You signed in to or shared a different Instagram account than the one you’re reconnecting. Select the original account and try again.",
+  no_instagram_account: "No Instagram account was shared with Beevo. Connect again and select your Instagram professional account when asked. It must belong to a Meta business portfolio (business.facebook.com).",
   plan_required: "Choose a plan before connecting an Instagram account.",
   rate_limited: "Too many connection attempts. Please wait a few minutes and try again.",
   oauth_failed: "Instagram didn’t complete the connection. Nothing was connected — please try again.",
@@ -43,7 +44,7 @@ export default async function InstagramPage({ searchParams }: PageProps<"/dashbo
   const header = (
     <PageHeader
       title="Instagram Accounts"
-      description="Connect Instagram Professional accounts through Instagram’s official sign-in. Beevo never asks for your password."
+      description="Connect Instagram Professional accounts through Meta’s official sign-in. You can log in with Instagram or Facebook. Beevo never asks for your password."
       actions={
         atLimit ? (
           <Link href="/dashboard/billing#plans" className={secondaryBtn}>Change plan to add more</Link>

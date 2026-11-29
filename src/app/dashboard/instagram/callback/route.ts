@@ -6,7 +6,7 @@ import { instagramApi } from "@/lib/api/dashboard";
 import { readCallback, reasonFor, returnPath } from "@/lib/instagram/oauth-return";
 
 /**
- * Instagram Business Login redirect URI (META_OAUTH_REDIRECT_URI). The browser arrives here with `code` + `state`
+ * Meta login redirect URI (META_OAUTH_REDIRECT_URI) for Unified Login and Instagram Business Login. The browser arrives here with `code` + `state`
  * (or `error=access_denied`). The code is handed to the Beevo API with the customer's session; the API verifies the
  * single-use state belongs to this customer, exchanges the code and stores the token. Success is only claimed after
  * the API confirms it, and the Instagram page re-checks the account list before showing it.
