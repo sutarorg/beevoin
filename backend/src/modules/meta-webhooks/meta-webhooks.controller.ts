@@ -110,7 +110,11 @@ export class MetaWebhooksController {
     return parts.payload;
   }
 
-  /** Deauthorize callback: the person removed Beevo in Instagram → stop using the token, pause automations. */
+  /**
+   * Deauthorize callback: the person removed Beevo in Instagram/Facebook → stop using the token, pause automations.
+   * `user_id` is matched against the Instagram account ID, the stored app-scoped ID (Instagram Login: the Instagram
+   * user; Unified Login: the business integration system user) and the client business ID.
+   */
   @Public()
   @Post("deauthorize")
   @HttpCode(200)
@@ -119,7 +123,7 @@ export class MetaWebhooksController {
     const payload = this.verifySigned(dto.signed_request);
     const igUser = typeof payload.user_id === "string" || typeof payload.user_id === "number" ? String(payload.user_id) : null;
     if (!igUser) return { ok: true };
-    const accounts = await this.db.system.instagramAccount.findMany({ where: { OR: [{ igAccountId: igUser }, { igAppScopedId: igUser }], connectionStatus: { not: "disconnected" } } });
+    const accounts = await this.db.system.instagramAccount.findMany({ where: { OR: [{ igAccountId: igUser }, { igAppScopedId: igUser }, { metaClientBusinessId: igUser }], connectionStatus: { not: "disconnected" } } });
     for (const a of accounts) await this.ig.disconnect({ type: "admin", id: "meta", email: "meta-deauthorize" }, a.userId, a.id, "Removed by the account owner in Instagram (deauthorize callback)");
     return { ok: true };
   }
@@ -136,11 +140,12 @@ export class MetaWebhooksController {
     const code = randomToken(12);
     let deleted = 0;
     if (igUser) {
-      const accounts = await this.db.system.instagramAccount.findMany({ where: { OR: [{ igAccountId: igUser }, { igAppScopedId: igUser }] } });
+      const accounts = await this.db.system.instagramAccount.findMany({ where: { OR: [{ igAccountId: igUser }, { igAppScopedId: igUser }, { metaClientBusinessId: igUser }] } });
       for (const a of accounts) {
         if (a.connectionStatus !== "disconnected") await this.ig.disconnect({ type: "admin", id: "meta", email: "meta-data-deletion" }, a.userId, a.id, "Meta data deletion request");
         await this.db.system.instagramMedia.deleteMany({ where: { accountId: a.id } });
         await this.db.system.instagramAccount.update({ where: { id: a.id }, data: { profilePictureUrl: null, displayName: null, grantedScopes: [], missingPermissions: [] } });
+        await this.db.system.commentEvent.updateMany({ where: { igAccountId: a.igAccountId }, data: { textExcerpt: null, pendingText: null, commenterUsername: null } });
         deleted++;
       }
       // Commenter data is pseudonymised for comments on these accounts.

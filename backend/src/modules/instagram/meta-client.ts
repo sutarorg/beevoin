@@ -4,12 +4,26 @@ import { Errors } from "../../common/errors.js";
 import { fetchWithTimeout, HTTP_FETCH, TimeoutError, type FetchLike } from "../../common/http-client.js";
 
 /**
- * Instagram API with Instagram Login (owner decision D1). Hosts: www.instagram.com (authorize),
- * api.instagram.com (code exchange), graph.instagram.com (everything else). No Facebook Page tokens.
+ * Two Meta setups are supported (config `meta.loginMode`). Neither needs a Facebook Page.
+ *
+ * - **Unified Login** (default; the only setup offered to Meta apps created since late Oct 2026):
+ *   www.facebook.com/dialog/oauth with `config_id` → code exchange on graph.facebook.com → Business Integration
+ *   System User token. `/me` is the system user, so the client's Instagram accounts come from
+ *   `/me/assigned_instagram_accounts`. All other calls use graph.facebook.com with the Instagram account ID.
+ * - **Instagram Login** (older apps): www.instagram.com (authorize), api.instagram.com (code exchange),
+ *   graph.instagram.com (everything else), 60-day token refreshed with ig_refresh_token.
+ *
+ * Media, subscribed_apps, private replies (/{ig-id}/messages) and conversations use the same paths on both hosts.
  * Tokens are passed in the Authorization header for Graph calls (never in logged URLs) except where Meta's
  * token endpoints require query parameters.
  */
-export const REQUIRED_SCOPES = ["instagram_business_basic", "instagram_business_manage_comments", "instagram_business_manage_messages"] as const;
+export const INSTAGRAM_LOGIN_SCOPES = ["instagram_business_basic", "instagram_business_manage_comments", "instagram_business_manage_messages"] as const;
+/** Permissions the Unified Login configuration must include (set in the App Dashboard, not in the login URL). */
+export const UNIFIED_LOGIN_SCOPES = ["instagram_basic", "instagram_manage_comments", "instagram_manage_messages"] as const;
+
+export function requiredScopes(mode: "unified" | "instagram"): readonly string[] {
+  return mode === "unified" ? UNIFIED_LOGIN_SCOPES : INSTAGRAM_LOGIN_SCOPES;
+}
 
 export type MetaClassification =
   | "ok"
@@ -86,8 +100,22 @@ export interface IgProfile {
   appScopedId: string | null;
   username: string;
   name: string | null;
-  accountType: "business" | "creator" | "personal" | "unknown";
+  accountType: "business" | "creator" | "professional" | "personal" | "unknown";
   profilePictureUrl: string | null;
+}
+
+/** Result of the Unified Login code exchange plus `debug_token` inspection. */
+export interface UnifiedGrant {
+  accessToken: string;
+  /** Granted permissions reported by debug_token. */
+  permissions: string[];
+  /** null = the configuration issues non-expiring tokens. */
+  expiresAt: Date | null;
+}
+
+export interface AssignedIgAccount {
+  igAccountId: string;
+  username: string | null;
 }
 
 export interface IgMediaItem {
@@ -120,13 +148,30 @@ export class MetaClient {
     return `${this.config.providers.metaGraph}/${this.meta.graphVersion}${path}`;
   }
 
-  /** Authorization URL for Business Login for Instagram. */
+  get loginMode(): "unified" | "instagram" {
+    return this.meta.loginMode;
+  }
+
+  /** Authorization URL: Facebook Login for Business with `config_id` (unified) or Business Login for Instagram. */
   authorizeUrl(state: string): string {
+    if (this.meta.loginMode === "unified") {
+      // Format from Meta's "Get started with the Instagram API with Unified Login" (Step 4). `prompt=login` always
+      // offers both the Instagram and the Facebook login options; `state` is the standard OAuth CSRF parameter.
+      const u = new URL(`${this.config.providers.metaAuthorize}/dialog/oauth`);
+      u.searchParams.set("client_id", this.meta.appId);
+      u.searchParams.set("config_id", this.meta.configId ?? "");
+      u.searchParams.set("redirect_uri", this.meta.redirectUri);
+      u.searchParams.set("response_type", "code");
+      u.searchParams.set("override_default_response_type", "true");
+      u.searchParams.set("prompt", "login");
+      u.searchParams.set("state", state);
+      return u.toString();
+    }
     const u = new URL(`${this.config.providers.metaAuthorize}/oauth/authorize`);
     u.searchParams.set("client_id", this.meta.appId);
     u.searchParams.set("redirect_uri", this.meta.redirectUri);
     u.searchParams.set("response_type", "code");
-    u.searchParams.set("scope", REQUIRED_SCOPES.join(","));
+    u.searchParams.set("scope", INSTAGRAM_LOGIN_SCOPES.join(","));
     u.searchParams.set("state", state);
     u.searchParams.set("enable_fb_login", "false");
     u.searchParams.set("force_reauth", "true");
@@ -171,6 +216,53 @@ export class MetaClient {
     return { accessToken: row.access_token, userId: String(row.user_id), permissions: perms.map((p) => p.trim()).filter(Boolean) };
   }
 
+  /**
+   * Unified Login: code → Business Integration System User token (server-to-server on graph.facebook.com, with the
+   * Meta app ID and secret), then `debug_token` for the granted permissions and expiry (0 = never expires).
+   */
+  async exchangeCodeUnified(code: string): Promise<UnifiedGrant> {
+    const u = new URL(this.graph("/oauth/access_token"));
+    u.searchParams.set("client_id", this.meta.appId);
+    u.searchParams.set("client_secret", this.meta.appSecret);
+    u.searchParams.set("redirect_uri", this.meta.redirectUri);
+    u.searchParams.set("code", code.replace(/#_=?_?$/, ""));
+    const tok = await this.call<{ access_token?: string; expires_in?: number }>(u.toString(), { method: "GET" });
+    if (!tok.access_token) throw new MetaApiError(errorInfo(200, null), "invalid_request");
+    const d = new URL(this.graph("/debug_token"));
+    d.searchParams.set("input_token", tok.access_token);
+    d.searchParams.set("access_token", `${this.meta.appId}|${this.meta.appSecret}`);
+    type Debug = { data?: { is_valid?: boolean; app_id?: string | number; scopes?: string[]; expires_at?: number } };
+    const dbg = await this.call<Debug>(d.toString(), { method: "GET" });
+    const data = dbg.data ?? {};
+    if (data.is_valid === false || (data.app_id !== undefined && String(data.app_id) !== this.meta.appId)) throw new MetaApiError(errorInfo(200, null), "permission_error");
+    const expiresAt = data.expires_at && data.expires_at > 0 ? new Date(data.expires_at * 1000) : tok.expires_in && tok.expires_in > 0 ? new Date(Date.now() + tok.expires_in * 1000) : null;
+    return { accessToken: tok.access_token, permissions: (data.scopes ?? []).map((p) => String(p).trim()).filter(Boolean), expiresAt };
+  }
+
+  /** Unified Login: `/me` is the business integration system user. Returns its app-scoped ID and the client business ID. */
+  async businessIdentity(token: string): Promise<{ appScopedId: string | null; clientBusinessId: string | null }> {
+    const b = await this.call<{ id?: string; client_business_id?: string }>(this.graph("/me?fields=id,client_business_id"), { method: "GET", headers: { authorization: `Bearer ${token}` } });
+    return { appScopedId: b.id ?? null, clientBusinessId: b.client_business_id ?? null };
+  }
+
+  /** Unified Login: the Instagram professional accounts the client shared with Beevo (one token covers all of them). */
+  async assignedInstagramAccounts(token: string): Promise<AssignedIgAccount[]> {
+    const b = await this.call<{ data?: { id: string | number; username?: string }[] }>(this.graph("/me/assigned_instagram_accounts?fields=id,username&limit=50"), { method: "GET", headers: { authorization: `Bearer ${token}` } });
+    return (b.data ?? []).map((a) => ({ igAccountId: String(a.id), username: a.username ?? null }));
+  }
+
+  /**
+   * Unified Login: profile of one shared Instagram account. Only professional accounts can be shared through a
+   * business portfolio, so the type is reported as "professional" (Graph does not expose Business vs Creator here).
+   */
+  async accountProfile(igAccountId: string, token: string): Promise<IgProfile> {
+    const b = await this.call<{ id: string | number; username: string; name?: string; profile_picture_url?: string }>(
+      this.graph(`/${encodeURIComponent(igAccountId)}?fields=id,username,name,profile_picture_url`),
+      { method: "GET", headers: { authorization: `Bearer ${token}` } },
+    );
+    return { igAccountId: String(b.id), appScopedId: null, username: b.username, name: b.name ?? null, accountType: "professional", profilePictureUrl: b.profile_picture_url ?? null };
+  }
+
   /** Step 3: short-lived → long-lived (≈60 days). */
   async longLived(shortToken: string): Promise<{ accessToken: string; expiresIn: number }> {
     const u = new URL(`${this.config.providers.metaGraph}/access_token`);
@@ -190,6 +282,7 @@ export class MetaClient {
     return { accessToken: b.access_token, expiresIn: b.expires_in };
   }
 
+  /** Instagram Login only: `/me` is the Instagram account. In unified mode use `accountProfile(igAccountId, token)`. */
   async profile(token: string): Promise<IgProfile> {
     const b = await this.call<{ id: string; user_id?: string | number; username: string; name?: string; account_type?: string; profile_picture_url?: string }>(
       this.graph("/me?fields=id,user_id,username,name,account_type,profile_picture_url"),

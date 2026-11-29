@@ -79,7 +79,8 @@ export interface Me {
 /* ───────────── Instagram ───────────── */
 export type ConnectionStatus = "connected" | "needs_reconnect" | "disconnected";
 export type PermissionStatus = "granted" | "missing" | "expired";
-export type AccountType = "business" | "creator" | "personal" | "unknown";
+/** `professional`: connected through Meta's Unified Login, which doesn't say whether it is Business or Creator. */
+export type AccountType = "business" | "creator" | "professional" | "personal" | "unknown";
 
 export interface AutomationRef { id: string; name: string; status: AutomationStatus }
 

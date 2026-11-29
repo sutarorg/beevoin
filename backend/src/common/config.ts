@@ -4,6 +4,14 @@
  * `not_configured` and its endpoints return 503 `integration_not_configured` — never a fake success.
  */
 export type AppEnv = "development" | "test" | "staging" | "production";
+/**
+ * How customers connect Instagram.
+ * - `unified`: Instagram API with Unified Login (Facebook Login for Business + a configuration `config_id`, Business
+ *   Integration System User token, graph.facebook.com). The only setup Meta offers to apps created since late Oct 2026.
+ * - `instagram`: Instagram API with Instagram Login (Instagram app ID/secret, 60-day token, graph.instagram.com).
+ *   Only for older Meta apps that still show "API setup with Instagram login".
+ */
+export type MetaLoginMode = "unified" | "instagram";
 
 export interface DodoProducts {
   starter: { monthly: string; annual: string };
@@ -22,6 +30,9 @@ export interface AppConfig {
   supabase: { url: string; issuer: string; jwksUrl: string; secretKey: string | null; storageBucketPrefix: string };
   tokenEncryption: { key: Buffer; version: number } | null;
   meta: {
+    loginMode: MetaLoginMode;
+    /** Facebook Login for Business configuration ID (unified mode only). Not a secret. */
+    configId: string | null;
     appId: string;
     appSecret: string;
     verifyToken: string;
@@ -102,12 +113,21 @@ export function loadConfig(env: Env = process.env): AppConfig {
     tokenEncryption = { key, version: int(env, "TOKEN_ENCRYPTION_KEY_VERSION", 1, 1, 1000, problems) };
   }
 
+  const loginModeRaw = env.META_LOGIN_MODE?.trim() || "unified";
+  if (loginModeRaw !== "unified" && loginModeRaw !== "instagram") problems.push("META_LOGIN_MODE must be unified or instagram");
+  const loginMode = loginModeRaw as MetaLoginMode;
+
   let meta: AppConfig["meta"] = null;
   if (group(env, ["META_APP_ID", "META_APP_SECRET", "META_WEBHOOK_VERIFY_TOKEN", "META_OAUTH_REDIRECT_URI"], strict, problems)) {
+    const configId = env.META_LOGIN_CONFIG_ID?.trim() || null;
+    if (loginMode === "unified" && !configId) problems.push("META_LOGIN_CONFIG_ID is required when META_LOGIN_MODE=unified (App Dashboard → API setup with Unified login → Configure your app)");
+    if (configId && !/^\d{5,30}$/.test(configId)) problems.push("META_LOGIN_CONFIG_ID must be the numeric configuration ID");
     const graphVersion = env.META_GRAPH_VERSION?.trim() || "v27.0";
     if (!/^v\d+\.\d+$/.test(graphVersion)) problems.push("META_GRAPH_VERSION must look like v27.0");
     if ((env.META_WEBHOOK_VERIFY_TOKEN ?? "").length < 24) problems.push("META_WEBHOOK_VERIFY_TOKEN must be at least 24 characters");
     meta = {
+      loginMode,
+      configId: loginMode === "unified" ? configId : null,
       appId: env.META_APP_ID!.trim(),
       appSecret: env.META_APP_SECRET!.trim(),
       verifyToken: env.META_WEBHOOK_VERIFY_TOKEN!.trim(),
@@ -150,9 +170,9 @@ export function loadConfig(env: Env = process.env): AppConfig {
   if (strict && overrides.length) problems.push(`${overrides.join(", ")} must not be set when APP_ENV=${appEnv} (local QA emulators only)`);
   const base = (n: string, def: string) => (overrides.includes(n) ? url(env, n, problems) : def);
   const providers = {
-    metaAuthorize: base("META_AUTHORIZE_BASE_URL", "https://www.instagram.com"),
+    metaAuthorize: base("META_AUTHORIZE_BASE_URL", loginMode === "unified" ? "https://www.facebook.com" : "https://www.instagram.com"),
     metaApi: base("META_API_BASE_URL", "https://api.instagram.com"),
-    metaGraph: base("META_GRAPH_BASE_URL", "https://graph.instagram.com"),
+    metaGraph: base("META_GRAPH_BASE_URL", loginMode === "unified" ? "https://graph.facebook.com" : "https://graph.instagram.com"),
     dodo: overrides.includes("DODO_API_BASE_URL") ? url(env, "DODO_API_BASE_URL", problems) : null,
     resend: base("RESEND_API_BASE_URL", "https://api.resend.com"),
   };

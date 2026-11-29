@@ -14,6 +14,7 @@ import { attemptTimeline } from "./attempt-timeline.js";
 import { BillingService } from "../billing/billing.service.js";
 import { DodoClient } from "../billing/dodo-client.js";
 import { InstagramService } from "../instagram/instagram.service.js";
+import { requiredScopes } from "../instagram/meta-client.js";
 import { PrivateRepliesService } from "../private-replies/private-replies.service.js";
 import { SupabaseAdmin } from "../storage/supabase-admin.js";
 import { SubscriptionsService } from "../subscriptions/subscriptions.service.js";
@@ -538,11 +539,13 @@ export class AdminService {
     const d = this.config.dodo;
     switch (key) {
       case "meta_app":
-        return m ? { key, status: "unverified", summary: "Meta app credentials are configured. App Live mode is confirmed by a recorded approval.", evidence: none, details: [{ label: "App ID", value: `ending ${m.appId.slice(-4)}` }, { label: "Graph API", value: m.graphVersion }] } : { key, status: "not_configured", summary: "META_APP_ID / META_APP_SECRET are not set.", evidence: none, details: [] };
+        return m ? { key, status: "unverified", summary: "Meta app credentials are configured. App Live mode is confirmed by a recorded approval.", evidence: none, details: [{ label: "App ID", value: `ending ${m.appId.slice(-4)}` }, { label: "Login setup", value: m.loginMode === "unified" ? "Unified Login" : "Instagram Login" }, { label: "Graph API", value: `${this.config.providers.metaGraph.replace(/^https?:\/\//, "")} ${m.graphVersion}` }] } : { key, status: "not_configured", summary: "META_APP_ID / META_APP_SECRET are not set.", evidence: none, details: [] };
       case "meta_oauth": {
-        if (!m) return { key, status: "not_configured", summary: "Instagram Login is not configured.", evidence: none, details: [] };
+        if (!m) return { key, status: "not_configured", summary: "Instagram connection (Meta login) is not configured.", evidence: none, details: [] };
+        const setup = m.loginMode === "unified" ? "Unified Login" : "Instagram Login";
+        const oauthDetails = [{ label: "Login setup", value: setup }, ...(m.configId ? [{ label: "Configuration ID", value: m.configId }] : []), { label: "Redirect URI", value: m.redirectUri }];
         const last = await this.db.system.instagramAccount.findFirst({ where: { connectionStatus: "connected" }, orderBy: { connectedAt: "desc" }, select: { connectedAt: true } });
-        return last ? { key, status: "operational", summary: "An Instagram account was connected through Instagram Login.", evidence: { kind: "health_check", checkedAt: last.connectedAt.toISOString(), recordedBy: "system", reference: null }, details: [{ label: "Redirect URI", value: m.redirectUri }] } : { key, status: "unverified", summary: "Configured, but no account has connected yet.", evidence: none, details: [{ label: "Redirect URI", value: m.redirectUri }] };
+        return last ? { key, status: "operational", summary: `An Instagram account was connected through ${setup}.`, evidence: { kind: "health_check", checkedAt: last.connectedAt.toISOString(), recordedBy: "system", reference: null }, details: oauthDetails } : { key, status: "unverified", summary: "Configured, but no account has connected yet.", evidence: none, details: oauthDetails };
       }
       case "meta_webhook": {
         if (!m) return { key, status: "not_configured", summary: "Webhook verify token / app secret are not set.", evidence: none, details: [] };
@@ -554,7 +557,7 @@ export class AdminService {
         return { key, status: fresh ? "operational" : "needs_attention", summary: fresh ? "Signed webhooks are arriving." : "No signed webhook in the last 7 days.", evidence: { kind: "health_check", checkedAt: last.receivedAt.toISOString(), recordedBy: "system", reference: null }, details };
       }
       case "meta_permissions":
-        return { key, status: "pending_approval", summary: "Advanced Access for instagram_business_basic, instagram_business_manage_comments and instagram_business_manage_messages must be approved by Meta.", evidence: none, details: [] };
+        return { key, status: "pending_approval", summary: `Advanced Access for ${requiredScopes(m?.loginMode ?? "unified").join(", ")} must be approved by Meta, and the app must be Live.`, evidence: none, details: [] };
       case "posts_capability":
         return { key, status: "pending_approval", summary: "Private replies on Posts have not been proved against a live account yet.", evidence: none, details: [] };
       case "reels_proof":

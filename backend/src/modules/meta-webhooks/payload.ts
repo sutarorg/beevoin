@@ -26,7 +26,8 @@ export function parseInstagramWebhook(body: unknown): ParsedWebhook {
         out.otherChanges++;
         continue;
       }
-      const commentId = str(value.id);
+      // `id` per the comments webhook reference; `comment_id` is accepted defensively (seen on some Unified Login apps).
+      const commentId = str(value.id) ?? str(value.comment_id);
       if (!commentId) {
         out.otherChanges++;
         continue;

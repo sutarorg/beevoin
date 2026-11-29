@@ -1,6 +1,6 @@
 import type { ApiFailure } from "@/lib/api/types";
 
-/** Where Instagram Business Login sends the customer back to (must equal META_OAUTH_REDIRECT_URI on the API). */
+/** Where Meta's login (Unified Login or Instagram Business Login) sends the customer back to (must equal META_OAUTH_REDIRECT_URI on the API). */
 export const OAUTH_CALLBACK_PATH = "/dashboard/instagram/callback";
 
 const RETURN_OK = /^\/dashboard\/(instagram|automations\/create|automations\/[A-Za-z0-9_-]{1,100})(\?edit=1)?$/;
@@ -27,7 +27,7 @@ export function readCallback(sp: URLSearchParams): { state: string; code: string
 export function reasonFor(res: ApiFailure): string {
   const account = res.fieldErrors?.account;
   if (res.reason === "oauth_state_invalid") return "state_mismatch";
-  if (account === "not_professional_account" || account === "account_mismatch") return account;
+  if (account === "not_professional_account" || account === "account_mismatch" || account === "no_instagram_account") return account;
   if (res.reason === "entitlement_exceeded") return "account_limit_reached";
   if (res.reason === "plan_required" || res.code === "payment_required") return "plan_required";
   if (res.code === "conflict") return "account_already_connected";

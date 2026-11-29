@@ -17,6 +17,7 @@ test("reasonFor maps every API refusal to a reason the Instagram page explains",
   assert.equal(reasonFor(f({ code: "validation", reason: "oauth_state_invalid" })), "state_mismatch");
   assert.equal(reasonFor(f({ fieldErrors: { account: "not_professional_account" } })), "not_professional_account");
   assert.equal(reasonFor(f({ fieldErrors: { account: "account_mismatch" } })), "account_mismatch");
+  assert.equal(reasonFor(f({ fieldErrors: { account: "no_instagram_account" } })), "no_instagram_account");
   assert.equal(reasonFor(f({ code: "forbidden", reason: "entitlement_exceeded" })), "account_limit_reached");
   assert.equal(reasonFor(f({ code: "payment_required", reason: "plan_required" })), "plan_required");
   assert.equal(reasonFor(f({ code: "conflict", reason: "conflict" })), "account_already_connected");

@@ -114,6 +114,8 @@ export function testEnv(dbName: string, extra: Record<string, string> = {}): Rec
     SUPABASE_URL,
     SUPABASE_SECRET_KEY: "sb_secret_test_only",
     TOKEN_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
+    // Most suites exercise the Instagram Login path; test/integration/oauth-unified.test.ts overrides this.
+    META_LOGIN_MODE: "instagram",
     META_APP_ID: "1234567890",
     META_APP_SECRET: "test-app-secret-not-real",
     META_WEBHOOK_VERIFY_TOKEN: "verify-token-for-tests-only-123456",
